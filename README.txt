@@ -23,7 +23,7 @@ Build flags:       -std=c++20 -Wall -Wextra -pedantic -pthread -O2
 
 Assigned seed
 -------------
-7  (provisional: the default seed until iCollege gives my individual seed)
+7  (individual seed assigned in iCollege)
 
 
 File layout
