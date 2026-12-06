@@ -26,3 +26,6 @@ Project2_Student_RoyaHosseini_OS_FALL2026_Revised.pdf
 
 # Python virtual environment
 .venv/
+
+# Editor config for clangd (not part of the submission)
+.clangd

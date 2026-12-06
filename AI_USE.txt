@@ -54,3 +54,21 @@ Responses: - Wrote the contents of config/public.txt (6 public values + a
              choice, and tested it against 15 valid/invalid config files.
 Files:     config/public.txt, src/config.cpp
 My work:   TODO - note what I studied, changed, or rewrote myself.
+
+
+Entry 4 - 2026-12-05 - Step 1 plumbing written by AI
+----------------------------------------------------
+Tool:      Claude Code (Anthropic), model Claude Opus 5.5
+Prompt:    "similarly do step 1 pls"
+Responses: - src/queue_main.cpp: --config / --out options (parse_options),
+             write_events_csv(), write_summary() (summary.txt), print_summary()
+             to any stream, elapsed-time clock (steady_clock, started before
+             the first thread, stopped after the last join).
+           - src/workload.cpp: moved the units formula into one helper and
+             removed the leftover TODOs; formulas unchanged.
+           - Tested: default and --out runs, unknown option, missing file,
+             missing value, missing --mode; seed 7 results 457 757 191 454 791
+             1202 (sum 3852).
+           - Added a .clangd editor file (gitignored) so the editor uses C++20.
+Files:     src/queue_main.cpp, src/workload.cpp, .gitignore
+My work:   TODO
