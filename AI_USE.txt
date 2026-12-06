@@ -39,3 +39,18 @@ Files:     .gitignore, AI_USE.txt, evidence/day07/ (copies only, contents
            changed by the AI.
 My work:   All design and code in src/ and checker/ is mine. TODO - note
            anything I verified or changed after this session.
+
+
+Entry 3 - 2026-12-05 - load_config() written by AI
+--------------------------------------------------
+Tool:      Claude Code (Anthropic), model Claude Opus 5.5
+Prompts:   "can you do that for me pls" (create config/public.txt and the
+           parser); "this is not the actual one, i am doing this for
+           learning, can you write now pls".
+Responses: - Wrote the contents of config/public.txt (6 public values + a
+             comment line).
+           - Wrote load_config() and its helpers (KeySpec table, parse_uint,
+             config_error) in src/config.cpp, with comments explaining each
+             choice, and tested it against 15 valid/invalid config files.
+Files:     config/public.txt, src/config.cpp
+My work:   TODO - note what I studied, changed, or rewrote myself.
