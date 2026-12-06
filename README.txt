@@ -66,8 +66,15 @@ All executables are written to bin/. No prebuilt files are needed.
 Run
 ---
 Queue program (mode is chosen on the command line, not in the config file):
-  ./bin/queue --mode cv
-  ./bin/queue --mode sem
+  ./bin/queue --mode cv|sem [--config <file>] [--out <folder>]
+    --config  default config/public.txt
+    --out     default current folder; created if missing. Receives
+              events.csv and summary.txt.
+  Examples:
+    ./bin/queue --mode cv
+    ./bin/queue --mode sem --config config/public.txt --out traces/sem/public
+  An invalid option or config file prints an error and exits 1 before any
+  thread starts.
 
 Race experiment:
   ./bin/race --mode forced      # lost update, final counter 1
@@ -82,4 +89,4 @@ Checker:
 
 Known limitations
 -----------------
-- The config file path and output folder are not yet command-line options.
+- None recorded yet.
