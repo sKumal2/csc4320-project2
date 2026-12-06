@@ -1,0 +1,41 @@
+AI Use Disclosure - CSC4320/6320 Project 2
+==========================================
+Spec Section 10: AI is allowed for concept explanations and debugging only.
+Each entry lists the tool, the task, the prompts and responses (summarized),
+the files affected, and what I wrote or checked myself.
+
+
+Entry 1 - 2026-11-15 - Planning from the revised spec
+-----------------------------------------------------
+Tool:      Claude (Anthropic)
+Task:      Summarize the changes in the revised spec and lay out a work plan.
+Output:    PROJECT2_PLAN.txt, REVISED_SPEC_NOTES.txt (personal planning
+           notes, not submitted).
+My work:   TODO - describe what I checked against the spec and changed.
+
+
+Entry 2 - 2026-12-05 - Repo status, cleanup, revised plan
+---------------------------------------------------------
+Tool:      Claude Code (Anthropic), model Claude Opus 5.5
+Prompts:   "what have i done in this project"; "create a venv ... and fix
+           what was brought back"; "what do i need to do now? create a new
+           plan and add it to gitignore"; "do step 0 ... by creating a new
+           branch, the deadline is 7th".
+Responses: - Summarized the git history and which source functions are
+             still stubs.
+           - Pointed out that commit 985196c re-added compiled binaries and
+             notes and deleted .gitignore. Restored .gitignore from the
+             previous commit and untracked those files (kept on disk).
+           - Created a Python venv (.venv/, gitignored; not used by the
+             project).
+           - Wrote NEXT_STEPS.txt (personal, gitignored), a re-ordered list
+             of the remaining work.
+           - On branch step0-housekeeping: created evidence/day07/ with
+             copies of my Day 7 design, invariants, submission PDF, smoke-test
+             source and results; untracked the two assignment PDFs; started
+             this file.
+Files:     .gitignore, AI_USE.txt, evidence/day07/ (copies only, contents
+           unchanged). No source code under src/ or checker/ was written or
+           changed by the AI.
+My work:   All design and code in src/ and checker/ is mine. TODO - note
+           anything I verified or changed after this session.
