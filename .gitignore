@@ -11,15 +11,21 @@ src/starter
 ~$*
 
 # Personal plans and study notes (not part of the submission)
-PROJECT2_PLAN.txt
-REVISED_SPEC_NOTES.txt
-WEEK1_PLAN.txt
-plan.txt
-design.txt
-invariants.txt
+/PROJECT2_PLAN.txt
+/REVISED_SPEC_NOTES.txt
+/WEEK1_PLAN.txt
+/plan.txt
+/design.txt
+/invariants.txt
+/NEXT_STEPS.txt
+Project2_Student_Assignment_Final.pdf
+Project2_Student_RoyaHosseini_OS_FALL2026_Revised.pdf
 
 # Scratch / setup test files
-hello.cpp
+/hello.cpp
 
 # Python virtual environment
 .venv/
+
+# Editor config for clangd (not part of the submission)
+.clangd
