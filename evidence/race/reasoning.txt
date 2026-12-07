@@ -1,0 +1,116 @@
+Controlled race and mutex repair - reasoning (spec Section 3)
+=============================================================
+Program:  src/race.cpp     Build: make race
+Run:      ./bin/race --mode forced     (expected final counter 1)
+          ./bin/race --mode repaired   (expected final counter 2)
+Outputs:  evidence/race/forced_output.txt, evidence/race/repaired_output.txt
+          (each includes 20 repeated runs: 20/20 gave the expected value)
+
+
+1. The setup
+------------
+A shared counter, std::atomic<int>, starts at 0. Two workers each try to add
+1 to it in three separate steps:
+
+    READ   tmp = counter.load()     copy the shared value into a private variable
+    ADD    tmp = tmp + 1            change only the private copy
+    WRITE  counter.store(tmp)       copy the private value back
+
+If the two increments ran one after the other, the result would be 2.
+
+
+2. Forced mode: why the final value is always 1
+-----------------------------------------------
+Source: run_forced(), src/race.cpp lines 45-63.
+  line 47  std::barrier gate(2)       a gate that needs 2 arrivals
+  line 50  READ                        counter.load()
+  line 52  gate.arrive_and_wait()      the gate
+  line 54  WRITE                       counter.store(tmp)
+
+The gate sits after each worker's READ and before its WRITE. A worker that
+reaches line 52 blocks until the other worker also reaches line 52. A worker
+can only reach line 52 after finishing its READ, so when either worker passes
+the gate, both READs have already happened. Neither worker has written yet,
+so both READs returned 0.
+
+Each worker then computes 0 + 1 = 1 in its private tmp and stores 1. The
+second store overwrites the first with the same value. One increment is lost
+and the final value is 1.
+
+This does not depend on timing or on which thread the OS schedules first.
+The barrier forces "both reads before either write" on every run, with no
+sleep() and no luck. What can change between runs is which worker prints
+first, not the values.
+
+Trace (evidence/race/forced_output.txt):
+    step 1: worker 1 READ  value=0
+    step 2: worker 2 READ  value=0     <- both reads see 0
+    step 3: worker 1 WRITE value=1
+    step 4: worker 2 WRITE value=1     <- overwrites with the same 1
+    final counter = 1
+
+Both READ lines come before both WRITE lines. That is the gate at line 52
+showing up in the trace.
+
+
+3. Why atomic load/store does not make the increment atomic
+-----------------------------------------------------------
+std::atomic guarantees that each single load() and each single store() is
+indivisible: no thread ever sees half a write. The increment is THREE
+operations (load, add, store), and atomic makes no promise about the gap
+between them. Another thread can load the same old value inside that gap,
+and that is exactly where the forced mode puts its barrier.
+
+So "atomic variable" does not mean "atomic read-modify-write". Making the
+whole increment atomic takes either a single atomic RMW operation
+(counter.fetch_add(1), deliberately not used here) or a lock around all
+three steps (the repair below).
+
+
+4. Repaired mode: why the final value is always 2
+-------------------------------------------------
+Source: run_repaired(), src/race.cpp lines 71-89.
+  line 73  std::mutex counter_mutex
+  line 76  std::lock_guard lock(counter_mutex)   LOCK before the READ
+  line 77  READ
+  line 80  WRITE
+  line 82  end of the lambda: the lock_guard is destroyed -> UNLOCK
+
+One mutex covers the whole READ-ADD-WRITE. Whichever worker locks first does
+all three steps while the other is blocked at line 76. That second worker
+can only READ after the first has unlocked, which is after its WRITE, so it
+reads 1 and writes 2. The two critical sections cannot overlap, so no update
+is lost, whichever worker goes first.
+
+Trace (evidence/race/repaired_output.txt):
+    step 1: worker 1 READ  value=0
+    step 2: worker 1 WRITE value=1     <- worker 1 finishes before ...
+    step 3: worker 2 READ  value=1     <- ... worker 2 reads, so it sees 1
+    step 4: worker 2 WRITE value=2
+    final counter = 2
+
+Each worker's READ and WRITE are next to each other in the trace. There is
+never a READ from one worker between the other worker's READ and WRITE.
+
+
+5. Why there is no barrier inside the locked region (deadlock)
+--------------------------------------------------------------
+Suppose the repaired version still had the barrier between READ and WRITE,
+inside the mutex:
+
+  - Worker A locks the mutex, READs, and waits at the barrier for B.
+  - Worker B is blocked trying to lock the mutex, which A holds.
+  - A only unlocks after it passes the barrier. The barrier only opens
+    when B arrives, and B can only arrive after A unlocks.
+
+Each worker waits for something only the other can do, so neither moves:
+a deadlock. (A circular wait involving a lock that is held while
+waiting.) That is why run_repaired() has the lock but no barrier.
+
+
+6. The trace lock is not part of the fix
+----------------------------------------
+trace() (src/race.cpp lines 29-37) has its own mutex, trace_mutex. It only
+keeps output lines from interleaving and numbers them in print order. It
+does not protect the counter. In forced mode both workers use it and the
+counter still loses an update, which shows it does not affect correctness.
