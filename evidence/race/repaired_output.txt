@@ -1,0 +1,9 @@
+mode = repaired (one mutex around read-add-write)
+step 1: worker 1 READ  value=0
+step 2: worker 1 WRITE value=1
+step 3: worker 2 READ  value=1
+step 4: worker 2 WRITE value=2
+final counter = 2 (expected 2)
+
+20 repeated runs (count, final line):
+  20 final counter = 2 (expected 2)
