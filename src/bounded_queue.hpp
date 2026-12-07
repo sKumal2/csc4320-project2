@@ -2,6 +2,8 @@
 // (spec Sections 4-5). One class, two synchronization modes (cv / sem).
 #pragma once
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,13 +52,35 @@ public:
 	Summary& summary() { return summary_; }
 
 private:
-	[[maybe_unused]] Mode mode_;
-	[[maybe_unused]] int  capacity_;
+	// Shared by both modes. The caller MUST hold mutex_ and must already know
+	// there is room (insert_locked) or a record (remove_locked).
+	void   insert_locked(const Record& rec, const std::string& actor);
+	Record remove_locked(const std::string& actor);
+	void   log_locked(const std::string& actor, const std::string& event,
+	                  const std::string& job_id, const std::string& result);
 
-	// TODO: buffer storage + head / tail / count
-	// TODO: the queue mutex
-	// TODO: cv mode members
-	// TODO: sem mode members
+	Mode mode_;
+	int  capacity_;
+
+	// Circular buffer: a fixed array of `capacity_` slots.
+	//   head_  = index of the oldest record (the next one get() takes)
+	//   tail_  = index of the next free slot (where put() writes)
+	//   count_ = records in the buffer now, STOPs included (= occupancy)
+	// Both indexes wrap with % capacity_.
+	std::vector<Record> buffer_;
+	int head_  = 0;
+	int tail_  = 0;
+	int count_ = 0;
+
+	// The one queue mutex. It protects buffer_, head_, tail_, count_, log_
+	// and summary_. Job processing never happens while it is held.
+	std::mutex mutex_;
+
+	// CV mode: both are always waited on with mutex_ held, inside a while loop.
+	std::condition_variable not_full_;   // producers wait here while count_ == capacity_
+	std::condition_variable not_empty_;  // consumers wait here while count_ == 0
+
+	// TODO (Step 3): sem mode members
 
 	std::vector<Event> log_;
 	Summary            summary_;
