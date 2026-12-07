@@ -7,6 +7,7 @@
 //             events.csv and summary.txt are written there.
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -23,18 +24,76 @@
 #include "workload.hpp"
 
 // ---------------------------------------------------------------------------
-// Thread roles
+// Failure policy for synchronization errors (spec Section 4)
 // ---------------------------------------------------------------------------
-// TODO: put each of this producer's job IDs (Section 2 ownership rule).
-void producer([[maybe_unused]] BoundedQueue& queue, [[maybe_unused]] const Config& cfg,
-              [[maybe_unused]] int p) {
+// mutex::lock, condition_variable::wait and counting_semaphore::acquire report
+// failure by throwing std::system_error. The program cannot continue safely
+// after one: the thread may have stopped halfway through the protocol, so
+// other threads could wait forever for a record or slot that never arrives,
+// and the trace would be incomplete. So a failure is never ignored or
+// retried. It is reported with the thread's actor name, and the process
+// exits immediately with status 2 (status 1 is used for bad input).
+// std::_Exit is used because exit() would run destructors while the other
+// threads are still using the queue.
+// C++ std::thread has no interruption or cancellation, and none is used: every
+// thread runs until it finishes its role (producer: all its jobs; consumer:
+// its STOP).
+[[noreturn]] void fatal_sync_error(const std::string& actor, const std::exception& e) {
+	std::cerr << "fatal: " << actor << ": synchronization failure: " << e.what() << "\n";
+	std::_Exit(2);
 }
 
-// TODO: loop: get a record; on STOP, exit; otherwise process the job outside
-//       the queue protection, then record DONE.
-void consumer(BoundedQueue& queue, [[maybe_unused]] const Config& cfg, int c) {
+// ---------------------------------------------------------------------------
+// Thread roles
+// ---------------------------------------------------------------------------
+// Producer p owns job IDs p+1, p+1+P, p+1+2P, ... up to jobs (Section 2).
+// Example with P=2, jobs=6: P0 -> 1,3,5 and P1 -> 2,4,6.
+// Every ID from 1 to jobs belongs to exactly one producer.
+void producer(BoundedQueue& queue, const Config& cfg, int p) {
+	const std::string actor = "P" + std::to_string(p);
+	try {
+		for (int j = p + 1; j <= cfg.jobs; j += cfg.producers)
+			queue.put(Record{false, j}, actor);
+	} catch (const std::exception& e) {
+		fatal_sync_error(actor, e);
+	}
+}
+
+// Takes one record at a time until it gets a STOP.
+// get() returns with the queue mutex already released, so the delay and the
+// result computation run OUTSIDE the lock and consumers work in parallel.
+// The only way out of the loop is a STOP: an empty queue just means get()
+// waits, because producers may still be about to add jobs.
+void consumer(BoundedQueue& queue, const Config& cfg, int c) {
 	const std::string actor = "C" + std::to_string(c);
-	[[maybe_unused]] Record rec = queue.get(actor);
+	try {
+		while (true) {
+			Record rec = queue.get(actor);       // locked inside get(): DEQ / STOP_GET
+			if (rec.is_stop) return;
+
+			// --- processing, no lock held ---
+			const int delay = job_delay_ms(rec.id, cfg);
+			if (delay > 0)
+				std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+			const long long result = compute_result(rec.id, cfg.seed);
+
+			queue.record_done(actor, rec.id, result);  // locked inside: DONE
+		}
+	} catch (const std::exception& e) {
+		fatal_sync_error(actor, e);
+	}
+}
+
+// MAIN puts STOP1..STOPn through the normal put(), so STOPs wait for room
+// like any other record. Called only after every producer has joined, so
+// FIFO order puts every real job ahead of every STOP.
+void insert_stops(BoundedQueue& queue, int n) {
+	try {
+		for (int s = 1; s <= n; ++s)
+			queue.put(Record{true, s}, "MAIN");
+	} catch (const std::exception& e) {
+		fatal_sync_error("MAIN", e);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +175,8 @@ int main(int argc, char* argv[]) {
 		opt  = parse_options(argc, argv);
 		cfg  = load_config(opt.config_path);
 		std::filesystem::create_directories(opt.out_dir);
+		if (mode == Mode::SEM)  // TODO (Step 3): remove once sem mode exists
+			throw std::invalid_argument("sem mode is not implemented yet");
 	} catch (const std::exception& e) {
 		std::cerr << "error: " << e.what() << "\n";
 		std::cerr << "usage: " << argv[0]
@@ -138,17 +199,22 @@ int main(int argc, char* argv[]) {
 		for (int p = 0; p < cfg.producers; ++p)
 			producers.emplace_back(producer, std::ref(queue), std::cref(cfg), p);
 	} catch (const std::system_error& e) {
+		// Shut down only the threads that did start, the normal way.
+		// Consumers are created first, so if a producer failed, every
+		// consumer is running and keeps draining the queue while the started
+		// producers finish. Then one STOP per started consumer lets each of
+		// them exit. Nothing is left blocked, so every join returns.
 		std::cerr << "thread creation failed: " << e.what() << "\n";
-		// TODO: decide how to shut down threads that did start.
 		for (auto& t : producers) t.join();
+		insert_stops(queue, static_cast<int>(consumers.size()));
 		for (auto& t : consumers) t.join();
 		return 1;
 	}
 
+	// Lifecycle: all producers finish first, then exactly one STOP per
+	// consumer, then all consumers finish.
 	for (auto& t : producers) t.join();
-
-	// TODO: MAIN inserts STOP1..STOPC here.
-
+	insert_stops(queue, cfg.consumers);
 	for (auto& t : consumers) t.join();
 
 	// Stopped after the LAST join, so elapsed_ms covers the whole run.
