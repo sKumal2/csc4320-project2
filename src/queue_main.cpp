@@ -7,6 +7,7 @@
 //             events.csv and summary.txt are written there.
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -23,6 +24,26 @@
 #include "workload.hpp"
 
 // ---------------------------------------------------------------------------
+// Failure policy for synchronization errors (spec Section 4)
+// ---------------------------------------------------------------------------
+// mutex::lock, condition_variable::wait and counting_semaphore::acquire report
+// failure by throwing std::system_error. The program cannot continue safely
+// after one: the thread may have stopped halfway through the protocol, so
+// other threads could wait forever for a record or slot that never arrives,
+// and the trace would be incomplete. So a failure is never ignored or
+// retried. It is reported with the thread's actor name, and the process
+// exits immediately with status 2 (status 1 is used for bad input).
+// std::_Exit is used because exit() would run destructors while the other
+// threads are still using the queue.
+// C++ std::thread has no interruption or cancellation, and none is used: every
+// thread runs until it finishes its role (producer: all its jobs; consumer:
+// its STOP).
+[[noreturn]] void fatal_sync_error(const std::string& actor, const std::exception& e) {
+	std::cerr << "fatal: " << actor << ": synchronization failure: " << e.what() << "\n";
+	std::_Exit(2);
+}
+
+// ---------------------------------------------------------------------------
 // Thread roles
 // ---------------------------------------------------------------------------
 // Producer p owns job IDs p+1, p+1+P, p+1+2P, ... up to jobs (Section 2).
@@ -30,8 +51,12 @@
 // Every ID from 1 to jobs belongs to exactly one producer.
 void producer(BoundedQueue& queue, const Config& cfg, int p) {
 	const std::string actor = "P" + std::to_string(p);
-	for (int j = p + 1; j <= cfg.jobs; j += cfg.producers)
-		queue.put(Record{false, j}, actor);
+	try {
+		for (int j = p + 1; j <= cfg.jobs; j += cfg.producers)
+			queue.put(Record{false, j}, actor);
+	} catch (const std::exception& e) {
+		fatal_sync_error(actor, e);
+	}
 }
 
 // Takes one record at a time until it gets a STOP.
@@ -41,17 +66,21 @@ void producer(BoundedQueue& queue, const Config& cfg, int p) {
 // waits, because producers may still be about to add jobs.
 void consumer(BoundedQueue& queue, const Config& cfg, int c) {
 	const std::string actor = "C" + std::to_string(c);
-	while (true) {
-		Record rec = queue.get(actor);       // locked inside get(): DEQ / STOP_GET
-		if (rec.is_stop) return;
+	try {
+		while (true) {
+			Record rec = queue.get(actor);       // locked inside get(): DEQ / STOP_GET
+			if (rec.is_stop) return;
 
-		// --- processing, no lock held ---
-		const int delay = job_delay_ms(rec.id, cfg);
-		if (delay > 0)
-			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-		const long long result = compute_result(rec.id, cfg.seed);
+			// --- processing, no lock held ---
+			const int delay = job_delay_ms(rec.id, cfg);
+			if (delay > 0)
+				std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+			const long long result = compute_result(rec.id, cfg.seed);
 
-		queue.record_done(actor, rec.id, result);  // locked inside: DONE
+			queue.record_done(actor, rec.id, result);  // locked inside: DONE
+		}
+	} catch (const std::exception& e) {
+		fatal_sync_error(actor, e);
 	}
 }
 
@@ -59,8 +88,12 @@ void consumer(BoundedQueue& queue, const Config& cfg, int c) {
 // like any other record. Called only after every producer has joined, so
 // FIFO order puts every real job ahead of every STOP.
 void insert_stops(BoundedQueue& queue, int n) {
-	for (int s = 1; s <= n; ++s)
-		queue.put(Record{true, s}, "MAIN");
+	try {
+		for (int s = 1; s <= n; ++s)
+			queue.put(Record{true, s}, "MAIN");
+	} catch (const std::exception& e) {
+		fatal_sync_error("MAIN", e);
+	}
 }
 
 // ---------------------------------------------------------------------------
