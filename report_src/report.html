@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project 2 Report - Concurrent Job Processing</title>
+<style>
+	@page { size: Letter; margin: 0.8in 0.85in; }
+	body { font-family: Georgia, "Times New Roman", serif; font-size: 10.5pt; line-height: 1.38; color: #111; }
+	h1 { font-size: 17pt; margin: 0 0 2pt; }
+	.sub { color: #444; margin: 0 0 12pt; }
+	h2 { font-size: 12.5pt; margin: 14pt 0 4pt; border-bottom: 1px solid #999; padding-bottom: 2pt; }
+	h3 { font-size: 11pt; margin: 9pt 0 3pt; }
+	p { margin: 0 0 6pt; }
+	ul, ol { margin: 0 0 6pt; padding-left: 20pt; }
+	li { margin-bottom: 2pt; }
+	code, pre { font-family: Menlo, Consolas, monospace; font-size: 8.8pt; }
+	pre.wide { font-size: 7.9pt; }
+	pre { background: #f4f4f4; border: 1px solid #ddd; padding: 5pt 7pt; margin: 3pt 0 7pt; line-height: 1.3; white-space: pre-wrap; }
+	table { border-collapse: collapse; margin: 3pt 0 8pt; font-size: 9.5pt; }
+	th, td { border: 1px solid #999; padding: 2pt 6pt; text-align: left; vertical-align: top; }
+	th { background: #eee; }
+	.num { text-align: right; }
+	.small { font-size: 9pt; color: #333; }
+	h2, h3 { break-after: avoid; }
+	pre, table { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<h1>Project 2: Concurrent Job Processing</h1>
+<p class="sub">CSC4320/6320 Operating Systems, Fall 2026 &middot; Samir Kumal &middot; Seed 7 &middot;
+C++20, Apple clang 21.0.0, macOS 26.6.2 (arm64)</p>
+
+<p>This report covers the controlled race experiment, the bounded FIFO queue in its two synchronization modes
+(condition variables and semaphores), shutdown, the independent checker, one trace analysed against the source,
+measured results for both modes, and the limits of what the tests show. Source references are
+<code>file:line</code> in <code>src/race.cpp</code>, <code>src/bounded_queue.cpp</code> (BQ),
+<code>src/queue_main.cpp</code> (QM) and <code>checker/checker.cpp</code> (CK).</p>
+
+<h2>1. Controlled race and repair</h2>
+<p>Two threads each add 1 to a shared <code>std::atomic&lt;int&gt;</code> that starts at 0, in three separate steps:
+read the value into a private variable (<code>counter.load()</code>), add 1 to the private copy, and write it back
+(<code>counter.store()</code>). <code>fetch_add</code> is deliberately not used.</p>
+
+<h3>Forced lost update (always 1)</h3>
+<p>The gate is a <code>std::barrier gate(2)</code> (race.cpp:47). Each worker reads (race.cpp:50), then calls
+<code>gate.arrive_and_wait()</code> (race.cpp:52), and only then writes (race.cpp:54). Neither worker can pass the barrier
+until both have arrived, and a worker arrives only after its read. So both reads happen before either write, both see 0,
+both compute 1, and the second store overwrites the first with the same value. The result is 1 on every run. It does not
+depend on timing or sleeps, because the barrier enforces the order. The numbered trace (<code>evidence/race/forced_output.txt</code>,
+20/20 runs gave 1):</p>
+<pre>step 1: worker 1 READ  value=0
+step 2: worker 2 READ  value=0      &lt;- both reads before any write
+step 3: worker 1 WRITE value=1
+step 4: worker 2 WRITE value=1      &lt;- overwrites with the same value
+final counter = 1</pre>
+<p><b>Why atomic load/store is not enough.</b> <code>std::atomic</code> makes each single load and each single store
+indivisible, but the increment is three operations. Nothing stops another thread from reading the old value in the gap
+between this thread's load and store, and the barrier puts both threads in exactly that gap.</p>
+
+<h3>Mutex repair (always 2)</h3>
+<p>One <code>std::lock_guard</code> on <code>counter_mutex</code> (race.cpp:76) covers the read, add and write
+(race.cpp:77&ndash;80). The second worker cannot read until the first has written and unlocked, so it reads 1 and writes 2
+(20/20 runs gave 2). The repaired version has no barrier. A barrier inside the lock would <b>deadlock</b>: worker A would hold
+the mutex while waiting at the barrier for B, and B would wait for the mutex, so it could never reach the barrier. Each would
+wait for something only the other can do.</p>
+
+<h2>2. Queue design (shared by both modes)</h2>
+<p>The queue is a circular buffer of <code>capacity</code> records with <code>head_</code> (oldest record),
+<code>tail_</code> (next free slot) and <code>count_</code> (occupancy, STOPs included). A record holds a job ID or a STOP
+number. Insert writes at <code>tail_</code> and advances it (BQ:38&ndash;40), and remove reads at <code>head_</code> and advances
+it (BQ:56&ndash;58), both modulo capacity. <b>One</b> <code>std::mutex</code> protects the buffer, indexes, count, event log
+and statistics. Every event is logged in the same locked section as the change it describes: <code>seq</code> is the
+row's position in the in-memory log (BQ:26) and <code>occupancy</code> is <code>count_</code> after the change (BQ:30). The log
+is written to <code>events.csv</code> after all joins and never sorted. Job processing (the <code>units*delay_ms</code> sleep
+and the result formula, QM:77&ndash;78) runs <b>outside</b> the mutex. Only the DONE record takes the lock again
+(<code>record_done</code>, BQ:119&ndash;120).</p>
+
+<h2>3. Condition-variable protocol</h2>
+<pre>put:  lock (BQ:90); while (count_ == capacity_) not_full_.wait(lock) (BQ:91-92);
+      insert + log; not_empty_.notify_one() (BQ:94); unlock
+get:  lock (BQ:109); while (count_ == 0) not_empty_.wait(lock) (BQ:110-111);
+      remove + log; not_full_.notify_one() (BQ:113); unlock</pre>
+<p><b>Occupancy bounds.</b> <code>count_</code> changes only at BQ:40 and BQ:58, both with the mutex held. A producer
+increments only after its <code>while</code> loop exits, i.e. right after seeing <code>count_ &lt; capacity</code>. A consumer
+decrements only after seeing <code>count_ &gt; 0</code>. The mutex is held from that check to the change, so no other thread
+can change <code>count_</code> in between. Therefore <code>0 &le; count_ &le; capacity</code> always. <code>wait()</code> releases
+the mutex while asleep and re-acquires it before returning. The loop must be <code>while</code>, not <code>if</code>: a woken
+thread may find the condition false again, because of a spurious wakeup or because another thread took the slot or record
+first. The <code>while</code> loop re-checks the condition after every wakeup (investigation 2 shows what <code>if</code> does).
+Each notify happens after the change and before the unlock. <code>notify_one</code> is enough because each insert or remove makes
+room for exactly one waiting thread, and producers and consumers wait on different condition variables.</p>
+<p><b>FIFO.</b> Records always enter at the tail and leave at the head, so they leave in insertion order. Because
+<code>count_ &le; capacity</code>, the tail never overwrites a record that has not been removed. FIFO constrains dequeue order only:
+DONE rows may appear in any order, since processing happens in parallel outside the lock.</p>
+
+<h2>4. Semaphore protocol</h2>
+<pre>init: empty_(capacity), full_(0)                                     (BQ:12)
+put:  empty_.acquire() (BQ:81); lock; insert + log; unlock; full_.release() (BQ:86)
+get:  full_.acquire() (BQ:100); lock; remove + log; unlock; empty_.release() (BQ:105)</pre>
+<p><code>empty_</code> counts free slots and <code>full_</code> counts stored records. The permit is acquired <b>before</b>
+locking and the opposite permit is released <b>after</b> unlocking. If a producer locked first and then blocked in
+<code>empty_.acquire()</code> on a full queue, it would hold the mutex that every consumer needs before it can release an empty
+permit, which is a deadlock. Holding a permit guarantees that a slot (or record) exists when the thread gets the mutex, so the
+buffer code needs no extra waiting. Permits represent availability, not specific slots. While a thread holds a permit it has not
+used yet, <code>empty_+full_</code> can be less than capacity, so that sum is not checked. Only the physical
+<code>count_</code> is bounded. The same insert, remove and logging code (BQ:20&ndash;67) is used in both modes, so the CSV and
+summary formats are identical.</p>
+
+<h2>5. Shutdown, exactly-once work and termination</h2>
+<ol>
+<li>Start all consumers, then all producers (QM:196, 198), before waiting for any thread.</li>
+<li>Join all producers (QM:214). After this point no real ENQ can happen.</li>
+<li>MAIN inserts STOP1..STOPC through the normal capacity-limited <code>put</code> (QM:215, 90&ndash;93). STOPs take slots and
+follow the same waiting and permit rules.</li>
+<li>A consumer returns only after removing a STOP (QM:72), never because the queue is empty. An empty queue may only mean the
+producers are slow. Main joins all consumers (QM:216), then reads the summary.</li>
+</ol>
+<p><b>Exactly once.</b> Producer <i>p</i> enqueues only IDs <i>p</i>+1, <i>p</i>+1+P, &hellip; (QM:55), so each job is
+created once. A remove advances <code>head_</code> under the mutex, so no other consumer can take the same record. The consumer
+that removed a job is the only thread that has it, and it records DONE once before taking another record (QM:71&ndash;80).</p>
+<p><b>Termination</b> (assuming threads keep being scheduled). A full queue blocks producers only until a consumer removes a
+record, and consumers keep removing while records exist, so every producer finishes, and MAIN's STOP inserts finish the same way.
+Because STOPs are inserted after every real ENQ, FIFO places every real job ahead of every STOP. There are exactly C STOPs for
+C consumers, and a consumer takes nothing after its STOP. So each consumer gets exactly one STOP and exits, and the queue ends
+empty. With fewer STOPs some consumer would wait forever; with more, extras would stay in the queue and MAIN could block. The
+cases jobs=0, consumers&nbsp;&gt;&nbsp;jobs and producers&nbsp;&gt;&nbsp;jobs need no special code: producers with no IDs return
+at once, and idle consumers wait for their STOP.</p>
+<p><b>Failures.</b> A thread-creation failure is caught. Main joins the producers that started, sends one STOP per started
+consumer, joins them, and exits 1. A <code>std::system_error</code> from a lock, wait or semaphore call in any thread is reported
+by <code>fatal_sync_error</code> (QM:41), which exits 2 immediately rather than leaving other threads waiting forever. There is no
+thread interruption (see README).</p>
+
+<h2>6. Checker design</h2>
+<p><code>bin/checker &lt;config&gt; &lt;events.csv&gt;</code> uses no code from <code>src/</code>. It has its own config parser
+(CK:32) and replays the queue from the CSV alone, using a <code>deque</code> of job IDs (CK:89).</p>
+<ul>
+<li><b>Each row:</b> exactly 6 fields; consecutive <code>seq</code> from 1; known event; valid actor (MAIN, P0..P(P&minus;1),
+C0..C(C&minus;1)); job IDs 1..jobs or STOP1..STOPC; result is <code>-</code> except DONE.</li>
+<li><b>Roles and ownership:</b> only producers ENQ, and only their own jobs (CK:133); only MAIN STOP_ENQ; only consumers
+DEQ, DONE and STOP_GET.</li>
+<li><b>FIFO replay:</b> ENQ/STOP_ENQ append (CK:138, 142); DEQ/STOP_GET must remove the head (CK:146). After every row the
+recorded occupancy must equal the replayed size and stay within capacity (CK:162&ndash;164), and DONE leaves it unchanged.</li>
+<li><b>Exactly once:</b> no duplicate ENQ (CK:135). DONE must come from the consumer holding that job (CK:153) and match the
+result formula (CK:126). A consumer must finish its job before taking another record, and has no events after its STOP_GET
+(CK:111). No ENQ is allowed after the first STOP_ENQ (CK:134).</li>
+<li><b>At EOF:</b> queue empty, no unfinished job, every job completed, every consumer stopped, and result_sum correct
+(CK:168&ndash;176).</li>
+</ul>
+<p>Output is <code>PASS events=&hellip; jobs=&hellip; produced=&hellip; dequeued=&hellip; completed=&hellip; result_sum=&hellip;</code>
+(exit 0) or <code>FAIL at &lt;seq|EOF|config|header&gt;: &lt;reason&gt;</code> (exit 1).</p>
+
+<h2>7. Analysis of an actual trace</h2>
+<p><code>traces/cv/public/events.csv</code> (public case, cv mode; checker: PASS, 22 events = 3&middot;6 + 2&middot;2):</p>
+<pre class="wide">seq actor event    job   occ  result      seq actor event    job   occ  result
+ 1  P0    ENQ      1     1    -           12  C1    DONE     4     0    454
+ 2  P0    ENQ      3     2    -           13  P1    ENQ      6     1    -
+ 3  C1    DEQ      1     1    -           14  P0    ENQ      5     2    -
+ 4  C1    DONE     1     1    457         15  C1    DEQ      6     1    -
+ 5  C1    DEQ      3     0    -           16  C1    DONE     6     1    1202
+ 6  C1    DONE     3     0    191         17  C1    DEQ      5     0    -
+ 7  P1    ENQ      2     1    -           18  C1    DONE     5     0    791
+ 8  P1    ENQ      4     2    -           19  MAIN  STOP_ENQ STOP1 1    -
+ 9  C1    DEQ      2     1    -           20  MAIN  STOP_ENQ STOP2 2    -
+10  C1    DONE     2     1    757         21  C1    STOP_GET STOP1 1    -
+11  C1    DEQ      4     0    -           22  C0    STOP_GET STOP2 0    -</pre>
+<ul>
+<li><b>Ownership and bounds.</b> P0 enqueues 1, 3, 5 and P1 enqueues 2, 4, 6 (QM:55). At rows 2, 8, 14 and 20 the queue
+is full (occupancy 2 = capacity). Any further put would wait at BQ:91, and none appears until a DEQ frees a slot.</li>
+<li><b>FIFO.</b> The ENQ order is 1, 3, 2, 4, 6, 5 (P1 happened to get the lock before P0 at rows 13&ndash;14), and the DEQ
+order is exactly the same: 1, 3, 2, 4, 6, 5. Each DEQ takes the head (BQ:56&ndash;57).</li>
+<li><b>Processing outside the lock.</b> Each DONE keeps the occupancy of the row before it (e.g. rows 3&ndash;4). It is
+logged by <code>record_done</code> (BQ:119), which does not touch the buffer. C1 always records DONE before its next DEQ
+(QM:71&ndash;80).</li>
+<li><b>Scheduling is not fairness.</b> C1 did all six jobs and C0 only received STOP2. This is legal: FIFO fixes the order
+records leave, not which consumer takes them. With <code>delay_ms=0</code>, C1 kept getting the lock first.</li>
+<li><b>Shutdown.</b> Both STOP_ENQ rows come after every ENQ (main joined the producers first, QM:214&ndash;215), and each
+consumer removes exactly one STOP and logs nothing after it. The results 457, 191, 757, 454, 1202, 791 sum to 3852.</li>
+</ul>
+
+<h2>8. Test results and comparison of the two modes</h2>
+<p><code>./run_tests.sh</code> runs every Section 7 case in both modes. Each run is saved in its own folder under
+<code>traces/</code>. All 20 valid runs PASS, the 4 invalid configs are rejected before any thread starts (exit 1), and
+both corrupted copies FAIL (<code>duplicate ENQ of job 1</code> at row 2; <code>wrong result for job 1, expected 457</code>
+at row 4). The measured totals from the saved summaries:</p>
+<table>
+<tr><th>Case (P,C,cap,delay)</th><th class="num">jobs</th><th class="num">result_sum (both)</th><th class="num">max occ (cv / sem)</th><th class="num">elapsed ms cv</th><th class="num">elapsed ms sem</th></tr>
+<tr><td>public (2,2,2,0)</td><td class="num">6</td><td class="num">3852</td><td class="num">2 / 2</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>tiny (3,2,1,1)</td><td class="num">12</td><td class="num">12664</td><td class="num">1 / 1</td><td class="num">26</td><td class="num">25</td></tr>
+<tr><td>nowork (2,4,1,0)</td><td class="num">0</td><td class="num">0</td><td class="num">1 / 1</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>fewjobs (4,5,1,0)</td><td class="num">2</td><td class="num">1214</td><td class="num">1 / 1</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>personal (3,4,4,1)</td><td class="num">127</td><td class="num">193339</td><td class="num">4 / 4</td><td class="num">120</td><td class="num">120</td></tr>
+<tr><td>stress (8,8,3,0), 5 runs</td><td class="num">2000</td><td class="num">4998000</td><td class="num">3 / 3</td><td class="num">14, 13, 14, 15, 15</td><td class="num">6, 7, 6, 4, 3</td></tr>
+</table>
+<p>In every case, <code>produced = dequeued = completed = jobs</code> and result_sum are identical in both modes, as
+required. <b>Timing:</b> with a delay (tiny, personal), both modes take the same time, because the run is dominated by the
+consumers' sleeps (personal: 127 jobs &times; on average 3 units &times; 1 ms spread over 4 consumers &asymp; 100 ms). In
+the stress case without delays, sem mode was faster on this machine (3&ndash;7 ms vs 13&ndash;15 ms). One possible
+explanation: in cv mode a woken thread must compete for the mutex again and may find its condition false and sleep again,
+while in sem mode a thread only proceeds once a permit reserves its slot or record. This is one measurement on one machine
+with a millisecond clock and very short runs. It does not show that semaphores are faster in general, and a different load,
+OS or core count could change the result.</p>
+<p>Beyond the required matrix, both modes were also run in about 240 extra runs each (5000 jobs at capacity 64, one producer
+with eight consumers and the reverse, capacity 1, seed 9999). All traces were valid and no run hung.</p>
+
+<h2>9. Debugging investigations</h2>
+<p>No real concurrency defect occurred during development, so both investigations are <b>intentional mutations</b>, made in a
+separate copy of <code>src/</code> and labelled as such (<code>evidence/investigations/</code>).</p>
+<ul>
+<li><b>inv1, sem mode, <code>empty_.release()</code> removed from <code>get</code>.</b> The public case hangs (killed by a
+10&nbsp;s timeout, exit 142, no trace). After two puts no empty permits are ever returned, so the third producer
+<code>put</code> blocks forever, even once the consumers have emptied the buffer. Main waits forever at the producer join and never sends the
+STOPs. Restoring the release gives PASS.</li>
+<li><b>inv2, cv mode, <code>if</code> instead of <code>while</code>.</b> No crash or hang, and the summary looks normal. But
+the checker fails all 5 stress runs (<code>bad occupancy -1</code> or <code>occupancy above capacity</code>). In the saved trace,
+C1 wakes after other consumers have already emptied the queue, removes job 9 a second time, and drives occupancy to &minus;1
+(7774 events instead of 6016). Restoring <code>while</code> gives 5/5 PASS. Only the independent checker exposed this bug.</li>
+</ul>
+
+<h2>10. What passing tests do not prove</h2>
+<p>A PASS shows that <i>one recorded execution</i> obeyed every rule. It does not prove the program is correct for every
+possible interleaving: the OS chooses the schedule, and a rare bad ordering may never occur in testing. Investigation 2 shows
+this. The <code>if</code> bug depends on timing: it showed up under the 8&times;8 stress load, but a few runs of the small public
+case could easily have passed with it present. Tests also cannot show that the program never deadlocks, only that the runs we
+made finished. Passing tests also say nothing about performance in general. For these reasons correctness rests on the
+arguments in Sections 3&ndash;5, which use only what the mutex, the <code>while</code> loops and the permits guarantee, and not
+timing. The tests are evidence that the implementation matches that design.</p>
+
+<p class="small">Evidence: <code>evidence/race/</code>, <code>traces/</code>, <code>evidence/investigations/</code>,
+<code>evidence/day07/</code>. Build and run instructions: <code>README.txt</code>. AI assistance is disclosed in
+<code>AI_USE.txt</code>.</p>
+
+</body>
+</html>
