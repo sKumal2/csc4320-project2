@@ -1,0 +1,7 @@
+# Few jobs (spec Section 7)
+seed=7
+jobs=2
+producers=4
+consumers=5
+capacity=1
+delay_ms=0

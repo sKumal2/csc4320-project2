@@ -1,0 +1,7 @@
+# INVALID: capacity=0 is out of range (1-64)
+seed=7
+jobs=6
+producers=2
+consumers=2
+capacity=0
+delay_ms=0
