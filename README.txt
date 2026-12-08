@@ -5,8 +5,8 @@ Producers place jobs into a bounded FIFO queue and consumers remove and
 process them. The queue is implemented twice: with a mutex and condition
 variables (cv mode), and with semaphores and a mutex (sem mode).
 
-Status: in progress. Done: race experiment, cv and sem queue modes, checker.
-Done: test matrix (run_tests.sh). Not yet: investigations.
+Status: race experiment, cv and sem queue modes, checker, test matrix
+(run_tests.sh) and both investigations are done.
 
 
 Environment
@@ -110,6 +110,24 @@ Tests (spec Section 7), all in one command:
                        traces/cv/public/events.csv), corrupted_events.csv,
                        description.txt, checker.txt and exit_status.txt.
                        These are INTENTIONAL negative tests, not valid runs.
+
+
+Investigations (spec Section 8)
+-------------------------------
+  make all && evidence/investigations/run_investigations.sh
+  Both are INTENTIONAL mutations (no real defect of this kind occurred).
+  The script copies src/ to a temporary folder outside the project,
+  applies the mutation there, builds and runs it, then reruns the real
+  program. src/ is never changed and no binaries are saved.
+    inv1_sem_missing_release/     sem mode, empty_.release() removed -> hang
+    inv2_cv_if_instead_of_while/  cv mode, `if` instead of `while` -> checker
+                                  FAIL (occupancy -1 / above capacity)
+  Each folder: README.txt (symptom, source excerpt, hypothesis, change,
+  rerun), mutation.diff, mutated_bounded_queue.cpp, output_mutated.txt,
+  output_fixed.txt.
+  Timeout used (macOS has no `timeout` command):
+    perl -e 'alarm 10; exec @ARGV' <command>
+  A process killed by it exits with status 142.
 
 
 Failure and interruption policy

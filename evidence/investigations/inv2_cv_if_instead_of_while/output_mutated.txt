@@ -1,0 +1,15 @@
+--- run 1: queue(mutated) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: FAIL at 11: bad occupancy -1
+--- run 2: queue(mutated) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: FAIL at 19: bad occupancy -1
+--- run 3: queue(mutated) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: FAIL at 10: bad occupancy -1
+--- run 4: queue(mutated) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: FAIL at 10: bad occupancy -1
+--- run 5: queue(mutated) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: FAIL at 39: occupancy above capacity

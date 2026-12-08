@@ -1,0 +1,4 @@
+$ timeout10 queue(MUTATED) --mode sem --config config/public.txt
+evidence/investigations/run_investigations.sh: line 17: 92076 Alarm clock: 14         perl -e 'alarm 10; exec @ARGV or die' "$@"
+exit status: 142   (142 = killed by the 10 s timeout, i.e. it hung)
+events.csv written: no

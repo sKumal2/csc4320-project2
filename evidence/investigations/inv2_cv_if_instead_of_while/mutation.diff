@@ -1,0 +1,20 @@
+--- src/bounded_queue.cpp	2026-12-07 18:15:29
++++ evidence/investigations/inv2_cv_if_instead_of_while/mutated_bounded_queue.cpp	2026-12-07 20:35:58
+@@ -88,7 +88,7 @@
+ 	}
+ 
+ 	std::unique_lock<std::mutex> lock(mutex_);
+-	while (count_ == capacity_)
++	if (count_ == capacity_)  /* INTENTIONAL MUTATION (inv2) */
+ 		not_full_.wait(lock);  // releases the mutex while asleep
+ 	insert_locked(rec, actor);
+ 	not_empty_.notify_one();
+@@ -107,7 +107,7 @@
+ 	}
+ 
+ 	std::unique_lock<std::mutex> lock(mutex_);
+-	while (count_ == 0)
++	if (count_ == 0)  /* INTENTIONAL MUTATION (inv2) */
+ 		not_empty_.wait(lock);
+ 	rec = remove_locked(actor);
+ 	not_full_.notify_one();
