@@ -1,0 +1,15 @@
+--- run 1: queue(fixed) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: PASS events=6016 jobs=2000 produced=2000 dequeued=2000 completed=2000 result_sum=4998000
+--- run 2: queue(fixed) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: PASS events=6016 jobs=2000 produced=2000 dequeued=2000 completed=2000 result_sum=4998000
+--- run 3: queue(fixed) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: PASS events=6016 jobs=2000 produced=2000 dequeued=2000 completed=2000 result_sum=4998000
+--- run 4: queue(fixed) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: PASS events=6016 jobs=2000 produced=2000 dequeued=2000 completed=2000 result_sum=4998000
+--- run 5: queue(fixed) --mode cv --config config/stress.txt
+queue exit status: 0
+checker: PASS events=6016 jobs=2000 produced=2000 dequeued=2000 completed=2000 result_sum=4998000

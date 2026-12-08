@@ -1,0 +1,11 @@
+--- src/bounded_queue.cpp	2026-12-07 18:15:29
++++ evidence/investigations/inv1_sem_missing_release/mutated_bounded_queue.cpp	2026-12-07 20:35:45
+@@ -102,7 +102,7 @@
+ 			std::lock_guard<std::mutex> lock(mutex_);
+ 			rec = remove_locked(actor);
+ 		}
+-		empty_.release();  // one more free slot
++		// INTENTIONAL MUTATION (inv1): empty_.release() removed
+ 		return rec;
+ 	}
+ 
