@@ -5,8 +5,8 @@ Producers place jobs into a bounded FIFO queue and consumers remove and
 process them. The queue is implemented twice: with a mutex and condition
 variables (cv mode), and with semaphores and a mutex (sem mode).
 
-Status: in progress. The file layout and build are in place; the
-implementation is being written.
+Status: in progress. Done: race experiment, cv and sem queue modes.
+Not yet: checker, test matrix, investigations.
 
 
 Environment
@@ -85,6 +85,30 @@ Checker:
   Prints PASS with totals and exits 0 for a valid trace.
   Prints FAIL with an event number (or EOF) and a reason, and exits
   nonzero, for an invalid trace.
+
+
+Failure and interruption policy
+-------------------------------
+Exit status of bin/queue: 0 = success; 1 = bad input, thread creation
+failed, or output files could not be written; 2 = a synchronization
+operation failed.
+
+- Bad config or options: rejected with a message before any thread starts
+  (exit 1).
+- Thread creation fails (std::system_error): main joins the producers that
+  started, sends one STOP per started consumer, joins them, and exits 1.
+  No thread is left running.
+- A mutex, condition-variable or semaphore call fails (std::system_error)
+  in a producer, consumer or MAIN: the thread prints
+  "fatal: <actor>: synchronization failure: ..." and the program exits 2
+  at once (fatal_sync_error in src/queue_main.cpp). It is never ignored
+  or retried, because a half-finished thread could leave others waiting
+  forever.
+- Interruption: none. C++ std::thread cannot be interrupted, and the
+  program uses no timeouts or cancellation. Producers stop after their
+  last job; consumers stop only after removing their STOP record.
+- Spurious wakeups are harmless: every condition-variable wait is inside a
+  while loop that re-checks the condition.
 
 
 Known limitations

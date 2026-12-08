@@ -1,0 +1,101 @@
+Queue reasoning for the report (spec Section 4)
+===============================================
+Line numbers refer to src/bounded_queue.hpp (.hpp), src/bounded_queue.cpp
+(.cpp) and src/queue_main.cpp (main).
+
+
+1. CV mode: why occupancy stays between 0 and capacity
+------------------------------------------------------
+The queue is a monitor: all queue state (buffer, head, tail, count_, event
+log, stats) is touched only while holding one mutex (.hpp 78).
+
+count_ changes in only two places, both with the mutex held:
+  ++count_ when inserting (.cpp 40)
+  --count_ when removing  (.cpp 58)
+
+A producer only inserts after its loop `while (count_ == capacity_) wait`
+(.cpp 91) has ended, so it has just seen count_ < capacity_. A consumer only
+removes after `while (count_ == 0) wait` (.cpp 110), so it has just seen
+count_ > 0. The mutex is held from that check until the change, so no other
+thread can change count_ in between. So count_ never goes above capacity or
+below 0.
+
+wait() releases the mutex while sleeping and takes it back before returning.
+The loop must be a WHILE, not an if. A thread can wake up spuriously, or
+another thread may have used the slot or record first. The while loop
+re-checks the condition with the mutex held, and the thread waits again if
+the condition is false.
+
+Each state change notifies the other side while still holding the mutex:
+after an insert, not_empty (.cpp 94); after a remove, not_full (.cpp 113).
+notify_one is enough because each insert or remove makes room for exactly
+one waiting thread.
+
+
+2. CV mode: why FIFO order is kept
+----------------------------------
+The buffer is circular. Insert always writes at tail and moves tail forward
+(.cpp 38-39). Remove always reads at head and moves head forward
+(.cpp 56-57). Both wrap with % capacity. So records come out in the order
+they went in. Because count_ never exceeds capacity, tail never overwrites a
+record that has not been removed yet.
+
+Every event is logged inside the same locked section as its change, with
+seq = position in the log (.cpp 26) and occupancy = count_ after the change
+(.cpp 30). So the CSV order is the real order. FIFO applies to removal
+(DEQ) only: DONE rows can be in any order, because consumers process jobs
+in parallel outside the lock.
+
+
+3. Exactly-once processing (both modes)
+---------------------------------------
+- Created once: producer p enqueues only IDs p+1, p+1+P, ... (main 55), and
+  every ID from 1 to jobs belongs to exactly one producer. So there is
+  exactly one ENQ per job.
+- Removed once: a remove moves head past the record with the mutex held, so
+  no other consumer can get it. So there is exactly one DEQ per job.
+- Done once: only the consumer that removed the job has it. That consumer
+  processes it outside the lock and calls record_done once (main 80). So
+  there is exactly one DONE per job, from the consumer that removed it, and
+  that consumer takes nothing else until the DONE is logged.
+
+
+4. Eventual termination (both modes)
+------------------------------------
+Assuming every thread keeps getting CPU time:
+
+  Order in main: start all consumers and producers (main 196, 198); join
+  the producers (main 214); MAIN puts STOP1..STOPC with the normal put
+  (main 215); join the consumers (main 216).
+
+- Producers finish: a producer blocked on a full queue is woken (cv) or
+  gets an empty permit (sem) whenever a consumer removes a record.
+  Consumers keep removing while there are records, so every producer
+  eventually enqueues all its jobs and returns.
+- MAIN's STOPs get in for the same reason.
+- STOPs come after all real jobs. MAIN only inserts them after all
+  producers have joined, so no ENQ can follow a STOP. FIFO then means every
+  real job is removed before any STOP.
+- Every consumer stops. A consumer exits only when it removes a STOP
+  (main 72), never just because the queue is empty, since an empty queue
+  may only mean producers are slow. There are exactly C STOPs for C
+  consumers, and each consumer takes one and stops taking records. So every
+  consumer gets exactly one STOP, and the queue ends empty.
+    Fewer STOPs: some consumer would wait forever (hang).
+    More STOPs: the extras would never be removed, and MAIN could block
+    in put().
+- So all joins return. jobs=0, consumers > jobs and producers > jobs work
+  the same way: producers with no IDs return at once, and idle consumers
+  just wait for their STOP.
+
+Tested: every Section 7 case plus extra edge cases, 243 runs per mode, no
+hangs and identical totals in cv and sem modes.
+
+
+5. What the tests do not prove
+------------------------------
+A passing trace shows that one execution followed the rules. It does not
+prove every possible thread ordering is correct, because the scheduler picks
+the order and a rare one might never happen in testing. The arguments above
+hold for every ordering, because they rely only on the mutex and the
+while loops (cv) or permits (sem), not on timing.
