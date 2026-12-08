@@ -1,0 +1,7 @@
+# INVALID: noninteger value (jobs=six)
+seed=7
+jobs=six
+producers=2
+consumers=2
+capacity=2
+delay_ms=0

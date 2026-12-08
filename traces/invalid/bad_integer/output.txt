@@ -1,0 +1,2 @@
+error: config/invalid/bad_integer.txt:3: jobs: "six" is not a non-negative integer
+usage: ./bin/queue --mode cv|sem [--config <file>] [--out <folder>]

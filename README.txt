@@ -6,7 +6,7 @@ process them. The queue is implemented twice: with a mutex and condition
 variables (cv mode), and with semaphores and a mutex (sem mode).
 
 Status: in progress. Done: race experiment, cv and sem queue modes, checker.
-Not yet: test matrix, investigations.
+Done: test matrix (run_tests.sh). Not yet: investigations.
 
 
 Environment
@@ -85,6 +85,31 @@ Checker:
   Prints PASS with totals and exits 0 for a valid trace.
   Prints FAIL with an event number (or EOF) and a reason, and exits
   nonzero, for an invalid trace.
+
+Tests (spec Section 7), all in one command:
+  make all && ./run_tests.sh
+  Runs every case in both modes, checks every trace, and ends with
+  "ALL OK" (exit 0) or the number of unexpected results. It deletes and
+  rewrites traces/cv, traces/sem, traces/invalid and traces/corrupted.
+
+  Configs (config/):   public, tiny, nowork, fewjobs, personal (seed 7:
+                       jobs=127 producers=3 consumers=4 capacity=4
+                       delay_ms=1), stress; invalid/ holds the 4 bad files.
+  Valid runs:          traces/<cv|sem>/<case>/ and
+                       traces/<cv|sem>/stress/run1..run5/, each with
+                         config.txt       config used
+                         events.csv       raw trace
+                         summary.txt      queue summary
+                         checker.txt      checker verdict
+                         exit_status.txt  queue and checker exit statuses
+  Invalid configs:     traces/invalid/<name>/ with config.txt, output.txt
+                       (the rejection message) and exit_status.txt.
+  Corrupted traces:    traces/corrupted/duplicate_enq/ and
+                       traces/corrupted/bad_done_result/, each with
+                       original_events.csv (unchanged copy of
+                       traces/cv/public/events.csv), corrupted_events.csv,
+                       description.txt, checker.txt and exit_status.txt.
+                       These are INTENTIONAL negative tests, not valid runs.
 
 
 Failure and interruption policy

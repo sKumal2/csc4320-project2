@@ -1,0 +1,2 @@
+error: config/invalid/capacity_zero.txt:6: capacity=0 is out of range [1, 64]
+usage: ./bin/queue --mode cv|sem [--config <file>] [--out <folder>]

@@ -1,0 +1,7 @@
+# Tiny buffer (spec Section 7)
+seed=7
+jobs=12
+producers=3
+consumers=2
+capacity=1
+delay_ms=1
