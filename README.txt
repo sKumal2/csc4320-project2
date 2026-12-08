@@ -5,8 +5,8 @@ Producers place jobs into a bounded FIFO queue and consumers remove and
 process them. The queue is implemented twice: with a mutex and condition
 variables (cv mode), and with semaphores and a mutex (sem mode).
 
-Status: in progress. Done: race experiment, cv and sem queue modes.
-Not yet: checker, test matrix, investigations.
+Status: in progress. Done: race experiment, cv and sem queue modes, checker.
+Not yet: test matrix, investigations.
 
 
 Environment
