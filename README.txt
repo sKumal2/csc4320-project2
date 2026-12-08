@@ -156,4 +156,22 @@ operation failed.
 
 Known limitations
 -----------------
-- None recorded yet.
+- Passing tests show only that the runs we made were correct. The OS
+  chooses the thread schedule, so a rare interleaving may never have been
+  tested. Correctness rests on the reasoning in report.pdf (Sections 3-5).
+- Tests cannot prove the program never deadlocks, only that every saved
+  run finished.
+- Timings (elapsed_ms) come from one machine (Apple Silicon, macOS) with a
+  millisecond clock and very short runs. They differ between runs and do
+  not show that one mode is faster in general.
+- Threads cannot be interrupted or cancelled. A thread that hung would
+  hang the program; tests rely on an external timeout to detect this.
+- macOS has no `timeout` command, so the investigation script uses
+  perl -e 'alarm 10; exec @ARGV' instead. On Linux, `timeout 10` works.
+- events.csv and summary.txt are written only after all threads are
+  joined, so a run that hangs or is killed leaves no trace.
+- Tested on macOS with Apple clang only. The code uses only standard
+  C++20, so it should build with any C++20 compiler, but that was not
+  tested.
+- The checker stops at the first rule it finds broken and reports only
+  that one.
