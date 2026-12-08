@@ -175,8 +175,6 @@ int main(int argc, char* argv[]) {
 		opt  = parse_options(argc, argv);
 		cfg  = load_config(opt.config_path);
 		std::filesystem::create_directories(opt.out_dir);
-		if (mode == Mode::SEM)  // TODO (Step 3): remove once sem mode exists
-			throw std::invalid_argument("sem mode is not implemented yet");
 	} catch (const std::exception& e) {
 		std::cerr << "error: " << e.what() << "\n";
 		std::cerr << "usage: " << argv[0]

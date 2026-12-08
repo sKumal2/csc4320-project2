@@ -4,6 +4,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <semaphore>
 #include <string>
 #include <vector>
 
@@ -80,7 +81,10 @@ private:
 	std::condition_variable not_full_;   // producers wait here while count_ == capacity_
 	std::condition_variable not_empty_;  // consumers wait here while count_ == 0
 
-	// TODO (Step 3): sem mode members
+	// SEM mode: empty_ = free slots (starts at capacity), full_ = records
+	// (starts at 0). 64 = largest allowed capacity.
+	std::counting_semaphore<64> empty_;
+	std::counting_semaphore<64> full_;
 
 	std::vector<Event> log_;
 	Summary            summary_;

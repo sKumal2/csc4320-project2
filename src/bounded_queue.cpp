@@ -6,10 +6,10 @@
 // order is the real order of operations and occupancy is exact.
 #include "bounded_queue.hpp"
 
-#include <stdexcept>
-
+// sem mode: empty = capacity (all slots free), full = 0 (queue starts empty).
 BoundedQueue::BoundedQueue(Mode mode, int capacity, int jobs)
-	: mode_(mode), capacity_(capacity), buffer_(capacity) {
+	: mode_(mode), capacity_(capacity), buffer_(capacity),
+	  empty_(capacity), full_(0) {
 	summary_.jobs = jobs;
 }
 
@@ -69,38 +69,50 @@ Record BoundedQueue::remove_locked(const std::string& actor) {
 // ---------------------------------------------------------------------------
 // put / get
 // ---------------------------------------------------------------------------
+// CV mode:  lock -> while (no room / nothing) wait -> change -> notify -> unlock.
+//           WHILE, not if: after any wakeup the condition is re-checked.
+// SEM mode: acquire permit -> lock -> change -> unlock -> release permit.
+//           Permit BEFORE the lock: blocking on acquire() while holding the
+//           mutex would deadlock, because the thread that could release the
+//           permit needs that mutex first.
 
 void BoundedQueue::put(const Record& rec, const std::string& actor) {
-	if (mode_ != Mode::CV) throw std::logic_error("sem mode is not implemented yet");
+	if (mode_ == Mode::SEM) {
+		empty_.acquire();  // claim a free slot
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			insert_locked(rec, actor);
+		}
+		full_.release();   // one more record available
+		return;
+	}
 
 	std::unique_lock<std::mutex> lock(mutex_);
-
-	// WHILE, not if: after waking up (spurious wakeup, or another producer
-	// filled the freed slot first) the condition is checked again with the
-	// lock held, and the thread only continues when there really is room.
 	while (count_ == capacity_)
-		not_full_.wait(lock);  // releases mutex_ while asleep, re-locks on wake
-
+		not_full_.wait(lock);  // releases the mutex while asleep
 	insert_locked(rec, actor);
-
-	// The queue now has at least one record: wake one waiting consumer.
 	not_empty_.notify_one();
-}  // unlock
+}
 
 Record BoundedQueue::get(const std::string& actor) {
-	if (mode_ != Mode::CV) throw std::logic_error("sem mode is not implemented yet");
+	Record rec;
+	if (mode_ == Mode::SEM) {
+		full_.acquire();   // claim a record
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			rec = remove_locked(actor);
+		}
+		empty_.release();  // one more free slot
+		return rec;
+	}
 
 	std::unique_lock<std::mutex> lock(mutex_);
-
 	while (count_ == 0)
 		not_empty_.wait(lock);
-
-	Record rec = remove_locked(actor);
-
-	// One slot was just freed: wake one waiting producer (or MAIN).
+	rec = remove_locked(actor);
 	not_full_.notify_one();
 	return rec;
-}  // unlock
+}
 
 // Logs DONE after the consumer has processed the job OUTSIDE the lock.
 // Nothing is added or removed, so the occupancy column shows count_ unchanged.
